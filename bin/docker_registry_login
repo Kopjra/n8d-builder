@@ -23,6 +23,11 @@ case $key in
     shift # past argument
     shift # past value
     ;;
+    --docker_registry)
+    DOCKER_REGISTRY="$2"
+    shift # past argument
+    shift # past value
+    ;;
     *)    # unknown option
     #POSITIONAL+=("$1") # save it in an array for later
     #shift # past argument
@@ -40,6 +45,7 @@ echo "AWS_SECRET_ACCESS_KEY = $(_redact "${AWS_SECRET_ACCESS_KEY}")"
 echo "AWS_DEFAULT_REGION    = ${AWS_DEFAULT_REGION}"
 echo "GOOGLE_AUTH           = $(_redact "${GOOGLE_AUTH}")"
 echo "GCP_PROJECT           = ${GCP_PROJECT}"
+echo "DOCKER_REGISTRY       = ${DOCKER_REGISTRY}"
 
 if [[ $USE_GCP == "1" ]]; then
   if [[ -z "${GOOGLE_AUTH}" ]]; then
@@ -71,8 +77,20 @@ if [[ $USE_AWS == "1" ]]; then
     exit 2
   fi
 
-  DOCKER_LOGIN=`aws ecr get-login --no-include-email`
-  /bin/bash -c "$DOCKER_LOGIN"
+  # `aws ecr get-login` was removed in AWS CLI v2, which is what the Dockerfile
+  # installs. get-login-password is the replacement, but unlike the v1 command
+  # it does not derive the registry endpoint from the credentials, so resolve it
+  # from the caller identity when --docker_registry was not supplied.
+  if [[ -z "${DOCKER_REGISTRY}" ]]; then
+    AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+    if [[ -z "${AWS_ACCOUNT_ID}" ]]; then
+      echo "Could not resolve the AWS account id; pass --docker_registry explicitly"
+      exit 2
+    fi
+    DOCKER_REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_DEFAULT_REGION}.amazonaws.com"
+    echo "DOCKER_REGISTRY       = ${DOCKER_REGISTRY} (resolved from caller identity)"
+  fi
+  aws ecr get-login-password --region "${AWS_DEFAULT_REGION}" | docker login --username AWS --password-stdin "${DOCKER_REGISTRY}"
 fi
 
 #echo "Number files in SEARCH PATH with EXTENSION:" $(ls -1 "${SEARCHPATH}"/*."${EXTENSION}" | wc -l)

@@ -103,7 +103,7 @@ if [[ $USE_GCP == "1" ]]; then
   gcloud --quiet config set project ${GCP_PROJECT}
   gcloud auth print-access-token | docker login -u oauth2accesstoken --password-stdin https://eu.gcr.io
   docker tag ${LOCAL_IMAGE_FULLNAME} ${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}
-  docker push ${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_IMAGE_TAG}
+  docker push ${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}
 fi
 
 if [[ $USE_AWS == "1" ]]; then
@@ -120,10 +120,12 @@ if [[ $USE_AWS == "1" ]]; then
     exit 2
   fi
 
-  DOCKER_LOGIN=`aws ecr get-login --no-include-email`
-  /bin/bash -c "$DOCKER_LOGIN"
+  # `aws ecr get-login` was removed in AWS CLI v2, which is what the Dockerfile
+  # installs. get-login-password is the replacement; unlike the v1 command it
+  # does not derive the registry endpoint, so pass it explicitly.
+  aws ecr get-login-password --region "${AWS_DEFAULT_REGION}" | docker login --username AWS --password-stdin "${DOCKER_REGISTRY}"
   docker tag ${LOCAL_IMAGE_FULLNAME} ${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}
-  docker push ${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_IMAGE_TAG}
+  docker push ${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}
 fi
 
 if [[ -z "${EXPORT_PATH}" ]]; then
