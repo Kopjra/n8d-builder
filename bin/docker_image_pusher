@@ -1,5 +1,9 @@
 #!/bin/bash
 
+# Report whether a sensitive value is set, without printing the value itself.
+# Credentials echoed here would otherwise be persisted in CI build logs.
+_redact() { if [[ -n "$1" ]]; then echo "<set>"; else echo "<unset>"; fi; }
+
 POSITIONAL=()
 while [[ $# -gt 0 ]]
 do
@@ -48,7 +52,7 @@ case $key in
     #POSITIONAL+=("$1") # save it in an array for later
     #shift # past argument
     echo "Unknown option(s) $1 $2"
-    return 3
+    exit 3
     ;;
 esac
 done
@@ -56,10 +60,10 @@ set -- "${POSITIONAL[@]}" # restore positional parameters
 
 echo "USE_GCP               = ${USE_GCP}"
 echo "USE_AWS               = ${USE_AWS}"
-echo "AWS_ACCESS_KEY_ID     = ${AWS_ACCESS_KEY_ID}"
-echo "AWS_SECRET_ACCESS_KEY = ${AWS_SECRET_ACCESS_KEY}"
+echo "AWS_ACCESS_KEY_ID     = $(_redact "${AWS_ACCESS_KEY_ID}")"
+echo "AWS_SECRET_ACCESS_KEY = $(_redact "${AWS_SECRET_ACCESS_KEY}")"
 echo "AWS_DEFAULT_REGION    = ${AWS_DEFAULT_REGION}"
-echo "GOOGLE_AUTH           = ${GOOGLE_AUTH}"
+echo "GOOGLE_AUTH           = $(_redact "${GOOGLE_AUTH}")"
 echo "GCP_PROJECT           = ${GCP_PROJECT}"
 echo "LOCAL_IMAGE_FULLNAME  = ${LOCAL_IMAGE_FULLNAME}"
 echo "DOCKER_REGISTRY       = ${DOCKER_REGISTRY}"
@@ -69,29 +73,29 @@ echo "EXPORT_PATH           = ${EXPORT_PATH}"
 
 if [[ -z "${LOCAL_IMAGE_FULLNAME}" ]]; then
   echo "LOCAL_IMAGE_FULLNAME is a mandatory argument"
-  return 1
+  exit 1
 fi
 if [[ -z "${DOCKER_REGISTRY}" ]]; then
   echo "DOCKER_REGISTRY is a mandatory argument"
-  return 1
+  exit 1
 fi
 if [[ -z "${DOCKER_REPOSITORY}" ]]; then
   echo "DOCKER_REPOSITORY is a mandatory argument"
-  return 1
+  exit 1
 fi
 if [[ -z "${DOCKER_TAG}" ]]; then
   echo "DOCKER_TAG is a mandatory argument"
-  return 1
+  exit 1
 fi
 
 if [[ $USE_GCP == "1" ]]; then
   if [[ -z "${GOOGLE_AUTH}" ]]; then
     echo "GOOGLE_AUTH environmental variable must be set when using gcp"
-    return 2
+    exit 2
   fi
   if [[ -z "${GCP_PROJECT}" ]]; then
     echo "GCP_PROJECT argument must be set when using gcp"
-    return 2
+    exit 2
   fi
 
   echo ${GOOGLE_AUTH} > ${HOME}/gcp-key.json
@@ -105,15 +109,15 @@ fi
 if [[ $USE_AWS == "1" ]]; then
   if [[ -z "${AWS_ACCESS_KEY_ID}" ]]; then
     echo "AWS_ACCESS_KEY_ID environmental variable must be set when using aws"
-    return 2
+    exit 2
   fi
   if [[ -z "${AWS_SECRET_ACCESS_KEY}" ]]; then
     echo "AWS_SECRET_ACCESS_KEY environmental variable must be set when using aws"
-    return 2
+    exit 2
   fi
   if [[ -z "${AWS_DEFAULT_REGION}" ]]; then
     echo "AWS_DEFAULT_REGION environmental variable must be set when using aws"
-    return 2
+    exit 2
   fi
 
   DOCKER_LOGIN=`aws ecr get-login --no-include-email`

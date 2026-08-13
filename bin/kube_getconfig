@@ -20,7 +20,7 @@ case $key in
     #POSITIONAL+=("$1") # save it in an array for later
     #shift # past argument
     echo "Unknown option(s) $1 $2"
-    return -3
+    exit 3
     ;;
 esac
 done
@@ -31,11 +31,11 @@ set -- "${POSITIONAL[@]}" # restore positional parameters
 
 if [[ -z "${KUSTOMIZATION_PATH}" ]]; then
   echo "KUSTOMIZATION_PATH is a mandatory argument"
-  return -1
+  exit 1
 fi
 if [[ -z "${CONFIG_KEY}" ]]; then
   echo "CONFIG_KEY is a mandatory argument"
-  return -1
+  exit 1
 fi
 
 PRE_PWD=`pwd`
