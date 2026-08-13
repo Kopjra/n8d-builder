@@ -57,8 +57,13 @@ if [[ $USE_GCP == "1" ]]; then
     exit 2
   fi
 
-  echo ${GOOGLE_AUTH} > ${HOME}/gcp-key.json
-  gcloud auth activate-service-account --key-file ${HOME}/gcp-key.json
+  # mktemp creates the key file with 0600 permissions, and printf avoids the
+  # word splitting and glob expansion of an unquoted echo. The trap removes the
+  # key even if gcloud or docker login fails.
+  GCP_KEY_FILE="$(mktemp)"
+  trap 'rm -f "${GCP_KEY_FILE}"' EXIT
+  printf '%s' "${GOOGLE_AUTH}" > "${GCP_KEY_FILE}"
+  gcloud auth activate-service-account --key-file "${GCP_KEY_FILE}"
   gcloud --quiet config set project ${GCP_PROJECT}
   gcloud auth print-access-token | docker login -u oauth2accesstoken --password-stdin https://eu.gcr.io
 fi

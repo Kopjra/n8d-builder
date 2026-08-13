@@ -83,7 +83,12 @@ if [[ -z "${GCP_PROJECT}" ]]; then
   exit 2
 fi
 
-echo ${GOOGLE_AUTH} > ${HOME}/gcp-key.json
-gcloud auth activate-service-account --key-file ${HOME}/gcp-key.json
+# mktemp creates the key file with 0600 permissions, and printf avoids the word
+# splitting and glob expansion of an unquoted echo. The trap removes the key
+# even if gcloud or the deploy fails.
+GCP_KEY_FILE="$(mktemp)"
+trap 'rm -f "${GCP_KEY_FILE}"' EXIT
+printf '%s' "${GOOGLE_AUTH}" > "${GCP_KEY_FILE}"
+gcloud auth activate-service-account --key-file "${GCP_KEY_FILE}"
 gcloud --quiet config set project ${GCP_PROJECT}
 sh -c "gcloud run deploy $NAME --image=${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG} $PARAMS"

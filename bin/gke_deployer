@@ -112,18 +112,38 @@ if [[ -z "${GOOGLE_AUTH}" ]]; then
   exit 2
 fi
 
-# Log into gcloud
-echo ${GOOGLE_AUTH} > ${HOME}/gcp-key.json
-gcloud auth activate-service-account --key-file ${HOME}/gcp-key.json
+# Credential material that must not outlive this run: the service-account key,
+# the plaintext sops produces, and the rendered manifest that embeds it. CI
+# workspaces are cached and archived, so leaving any of it behind leaks it. The
+# trap is registered before the files are created, so a failure in gcloud, sops,
+# kustomize or kubectl still removes whatever already exists.
+CLEANUP_FILES=()
+cleanup() {
+  if [[ ${#CLEANUP_FILES[@]} -gt 0 ]]; then
+    rm -f "${CLEANUP_FILES[@]}"
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Log into gcloud. mktemp creates the key file with 0600 permissions, and
+# printf avoids the word splitting and glob expansion of an unquoted echo.
+GCP_KEY_FILE="$(mktemp)"
+CLEANUP_FILES+=("${GCP_KEY_FILE}")
+printf '%s' "${GOOGLE_AUTH}" > "${GCP_KEY_FILE}"
+gcloud auth activate-service-account --key-file "${GCP_KEY_FILE}"
 gcloud --quiet config set project ${GCP_PROJECT}
 gcloud container clusters get-credentials ${GKE_CLUSTER_NAME} --region=${GKE_CLUSTER_REGION}
 
 PRE_PWD=`pwd`
-cd $KUSTOMIZATION_PATH
+cd $KUSTOMIZATION_PATH || exit 1
 if [ -f "secfiles.yaml" ]; then
     echo "secfiles.yaml exists. Sopsing..."
+    CLEANUP_FILES+=("$(pwd)/secfiles_unencrypted.yaml")
     sops -d secfiles.yaml > secfiles_unencrypted.yaml
 fi
+CLEANUP_FILES+=("$(pwd)/secret_unencrypted.yaml" "$(pwd)/kubernetes.yaml")
 sops -d secret.yaml > secret_unencrypted.yaml
 kustomize edit set image ${DOCKER_REPOSITORY}=${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}
 if [[ -n "${K8S_CONFIGMAP_MANUAL_DOCKERIMAGE_SHA256}" ]]; then
@@ -150,7 +170,6 @@ fi
 
 kustomize build . > kubernetes.yaml
 kubectl apply -f kubernetes.yaml
-rm secret_unencrypted.yaml kubernetes.yaml
 
 DIR="$KUSTOMIZATION_PATH/../../common"
 echo "Looking for common kubernetes resource file in ${DIR}..."
