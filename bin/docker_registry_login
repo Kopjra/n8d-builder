@@ -8,6 +8,13 @@ set -euo pipefail
 # Credentials echoed here would otherwise be persisted in CI build logs.
 _redact() { if [[ -n "$1" ]]; then echo "<set>"; else echo "<unset>"; fi; }
 
+# docker login takes the registry host on its own, but DOCKER_REGISTRY may
+# carry a path prefix, because the same value builds image references
+# elsewhere: Artifact Registry images are
+# <region>-docker.pkg.dev/<project>/<repo>/<image>. Strip anything from the
+# first slash onwards.
+_registry_host() { printf '%s' "${1%%/*}"; }
+
 # Declared up front because `set -u` aborts on an unset variable and these are
 # only populated when the corresponding flag is passed.
 USE_GCP=""
@@ -79,7 +86,15 @@ if [[ $USE_GCP == "1" ]]; then
   printf '%s' "${GOOGLE_AUTH}" > "${GCP_KEY_FILE}"
   gcloud auth activate-service-account --key-file "${GCP_KEY_FILE}"
   gcloud --quiet config set project ${GCP_PROJECT}
-  gcloud auth print-access-token | docker login -u oauth2accesstoken --password-stdin https://eu.gcr.io
+  # Log in to the registry named by --docker_registry. eu.gcr.io used to be
+  # hardcoded here, which only ever worked for one Container Registry location.
+  # There is no way to derive an Artifact Registry host, since it is regional
+  # and project specific, so it has to be supplied.
+  if [[ -z "${DOCKER_REGISTRY}" ]]; then
+    echo "DOCKER_REGISTRY argument must be set when using gcp"
+    exit 2
+  fi
+  gcloud auth print-access-token | docker login -u oauth2accesstoken --password-stdin "https://$(_registry_host "${DOCKER_REGISTRY}")"
 fi
 
 if [[ $USE_AWS == "1" ]]; then
@@ -109,7 +124,7 @@ if [[ $USE_AWS == "1" ]]; then
     DOCKER_REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_DEFAULT_REGION}.amazonaws.com"
     echo "DOCKER_REGISTRY       = ${DOCKER_REGISTRY} (resolved from caller identity)"
   fi
-  aws ecr get-login-password --region "${AWS_DEFAULT_REGION}" | docker login --username AWS --password-stdin "${DOCKER_REGISTRY}"
+  aws ecr get-login-password --region "${AWS_DEFAULT_REGION}" | docker login --username AWS --password-stdin "$(_registry_host "${DOCKER_REGISTRY}")"
 fi
 
 #echo "Number files in SEARCH PATH with EXTENSION:" $(ls -1 "${SEARCHPATH}"/*."${EXTENSION}" | wc -l)
