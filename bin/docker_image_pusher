@@ -1,10 +1,29 @@
 #!/bin/bash
+# -e   a failing command aborts the run instead of being ignored
+# -u   an unset variable is an error rather than an empty string
+# -o pipefail  a pipeline fails if any stage fails, not just the last one
+set -euo pipefail
 
 # Report whether a sensitive value is set, without printing the value itself.
 # Credentials echoed here would otherwise be persisted in CI build logs.
 _redact() { if [[ -n "$1" ]]; then echo "<set>"; else echo "<unset>"; fi; }
 
-POSITIONAL=()
+# Declared up front because `set -u` aborts on an unset variable and these are
+# only populated when the corresponding flag is passed.
+USE_GCP=""
+USE_AWS=""
+GCP_PROJECT=""
+LOCAL_IMAGE_FULLNAME=""
+DOCKER_REGISTRY=""
+DOCKER_REPOSITORY=""
+DOCKER_TAG=""
+EXPORT_PATH=""
+# Supplied through the environment rather than a flag.
+: "${AWS_ACCESS_KEY_ID:=}"
+: "${AWS_SECRET_ACCESS_KEY:=}"
+: "${AWS_DEFAULT_REGION:=}"
+: "${GOOGLE_AUTH:=}"
+
 while [[ $# -gt 0 ]]
 do
 key="$1"
@@ -56,7 +75,6 @@ case $key in
     ;;
 esac
 done
-set -- "${POSITIONAL[@]}" # restore positional parameters
 
 echo "USE_GCP               = ${USE_GCP}"
 echo "USE_AWS               = ${USE_AWS}"
@@ -133,9 +151,7 @@ if [[ $USE_AWS == "1" ]]; then
   docker push ${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}
 fi
 
-if [[ -z "${EXPORT_PATH}" ]]; then
-  echo ""
-else
+if [[ -n "${EXPORT_PATH}" ]]; then
   docker save -o $EXPORT_PATH $LOCAL_IMAGE_FULLNAME
 fi
 

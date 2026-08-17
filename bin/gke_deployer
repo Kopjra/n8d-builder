@@ -1,6 +1,25 @@
 #!/bin/bash
+# -e   a failing command aborts the run instead of being ignored
+# -u   an unset variable is an error rather than an empty string
+# -o pipefail  a pipeline fails if any stage fails, not just the last one
+set -euo pipefail
 
-POSITIONAL=()
+# Declared up front because `set -u` aborts on an unset variable and these are
+# only populated when the corresponding flag is passed.
+KUSTOMIZATION_PATH=""
+GCP_PROJECT=""
+GKE_CLUSTER_NAME=""
+GKE_CLUSTER_REGION=""
+DOCKER_REGISTRY=""
+DOCKER_REPOSITORY=""
+DOCKER_TAG=""
+K8S_CONFIGMAP_NAME=""
+K8S_CONFIGMAP_NAMESPACE=""
+K8S_CONFIGMAP_MANUAL_DOCKERIMAGE_SHA256=""
+K8S_CONFIGMAP_AUTO_DOCKERIMAGE_URL=""
+# Supplied through the environment rather than a flag.
+: "${GOOGLE_AUTH:=}"
+
 while [[ $# -gt 0 ]]
 do
 key="$1"
@@ -69,7 +88,6 @@ case $key in
     ;;
 esac
 done
-set -- "${POSITIONAL[@]}" # restore positional parameters
 
 echo "DOCKER_REGISTRY       = ${DOCKER_REGISTRY}"
 echo "DOCKER_REPOSITORY     = ${DOCKER_REPOSITORY}"
@@ -171,13 +189,19 @@ fi
 kustomize build . > kubernetes.yaml
 kubectl apply -f kubernetes.yaml
 
-DIR="$KUSTOMIZATION_PATH/../../common"
-echo "Looking for common kubernetes resource file in ${DIR}..."
-if [ -d "$DIR" ]; then
-  for entry in "$DIR"/*
+# Resolved from the kustomization directory we are already in. Deriving it from
+# the relative --kustomization_path resolved against the wrong base after the cd,
+# and `-f "$DIR"/"$entry"` doubled the path, because the glob already yields a
+# full path. Both were harmless while failures were ignored; under `set -e` they
+# would abort the run.
+COMMON_DIR="$(pwd)/../../common"
+echo "Looking for common kubernetes resource files in ${COMMON_DIR}..."
+if [ -d "$COMMON_DIR" ]; then
+  for entry in "$COMMON_DIR"/*
     do
+      [ -e "$entry" ] || continue # an empty directory leaves the glob unexpanded
       echo Found "$entry"
-      kubectl apply -f "$DIR"/"$entry"
+      kubectl apply -f "$entry"
     done
 fi
 

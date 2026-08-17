@@ -1,6 +1,20 @@
 #!/bin/bash
+# -e   a failing command aborts the run instead of being ignored
+# -u   an unset variable is an error rather than an empty string
+# -o pipefail  a pipeline fails if any stage fails, not just the last one
+set -euo pipefail
 
-POSITIONAL=()
+# Declared up front because `set -u` aborts on an unset variable and these are
+# only populated when the corresponding flag is passed.
+NAME=""
+PARAMS=""
+GCP_PROJECT=""
+DOCKER_REGISTRY=""
+DOCKER_REPOSITORY=""
+DOCKER_TAG=""
+# Supplied through the environment rather than a flag.
+: "${GOOGLE_AUTH:=}"
+
 while [[ $# -gt 0 ]]
 do
 key="$1"
@@ -44,7 +58,6 @@ case $key in
     ;;
 esac
 done
-set -- "${POSITIONAL[@]}" # restore positional parameters
 
 echo "DOCKER_REGISTRY       = ${DOCKER_REGISTRY}"
 echo "DOCKER_REPOSITORY     = ${DOCKER_REPOSITORY}"

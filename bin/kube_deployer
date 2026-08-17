@@ -1,10 +1,28 @@
 #!/bin/bash
+# -e   a failing command aborts the run instead of being ignored
+# -u   an unset variable is an error rather than an empty string
+# -o pipefail  a pipeline fails if any stage fails, not just the last one
+set -euo pipefail
 
 # Report whether a sensitive value is set, without printing the value itself.
 # Credentials echoed here would otherwise be persisted in CI build logs.
 _redact() { if [[ -n "$1" ]]; then echo "<set>"; else echo "<unset>"; fi; }
 
-POSITIONAL=()
+# Declared up front because `set -u` aborts on an unset variable and these are
+# only populated when the corresponding flag is passed.
+KUSTOMIZATION_PATH=""
+KUBERNETES_SERVER=""
+KUBERNETES_TOKEN=""
+KUBERNETES_CA_CERT=""
+INSECURE_SKIP_TLS_VERIFY=""
+DOCKER_REGISTRY=""
+DOCKER_REPOSITORY=""
+DOCKER_TAG=""
+K8S_CONFIGMAP_NAME=""
+K8S_CONFIGMAP_NAMESPACE=""
+K8S_CONFIGMAP_MANUAL_DOCKERIMAGE_SHA256=""
+K8S_CONFIGMAP_AUTO_DOCKERIMAGE_URL=""
+
 while [[ $# -gt 0 ]]
 do
 key="$1"
@@ -24,6 +42,15 @@ case $key in
     KUBERNETES_TOKEN="$2"
     shift # past argument
     shift # past value
+    ;;
+    --kubernetes_ca_cert)
+    KUBERNETES_CA_CERT="$2"
+    shift # past argument
+    shift # past value
+    ;;
+    --insecure_skip_tls_verify)
+    INSECURE_SKIP_TLS_VERIFY="1"
+    shift # past argument
     ;;
     --docker_registry)
     DOCKER_REGISTRY="$2"
@@ -68,7 +95,6 @@ case $key in
     ;;
 esac
 done
-set -- "${POSITIONAL[@]}" # restore positional parameters
 
 echo "DOCKER_REGISTRY       = ${DOCKER_REGISTRY}"
 echo "DOCKER_REPOSITORY     = ${DOCKER_REPOSITORY}"
@@ -76,6 +102,8 @@ echo "DOCKER_TAG            = ${DOCKER_TAG}"
 echo "KUSTOMIZATION_PATH    = ${KUSTOMIZATION_PATH}"
 echo "KUBERNETES_SERVER     = ${KUBERNETES_SERVER}"
 echo "KUBERNETES_TOKEN      = $(_redact "${KUBERNETES_TOKEN}")"
+echo "KUBERNETES_CA_CERT    = $(_redact "${KUBERNETES_CA_CERT}")"
+echo "INSECURE_SKIP_TLS_VERIFY = ${INSECURE_SKIP_TLS_VERIFY}"
 echo "K8S_CONFIGMAP_NAME = ${K8S_CONFIGMAP_NAME}"
 echo "K8S_CONFIGMAP_NAMESPACE = ${K8S_CONFIGMAP_NAMESPACE}"
 echo "K8S_CONFIGMAP_MANUAL_DOCKERIMAGE_SHA256 = ${K8S_CONFIGMAP_MANUAL_DOCKERIMAGE_SHA256}"
@@ -105,6 +133,15 @@ if [[ -z "${DOCKER_TAG}" ]]; then
   echo "DOCKER_TAG is a mandatory argument"
   exit 1
 fi
+if [[ -z "${KUBERNETES_CA_CERT}" && -z "${INSECURE_SKIP_TLS_VERIFY}" ]]; then
+  echo "One of --kubernetes_ca_cert or --insecure_skip_tls_verify is mandatory"
+  echo "  --kubernetes_ca_cert takes the cluster CA as a file path, a PEM"
+  echo "  certificate, or base64-encoded PEM, and is used to verify the API"
+  echo "  server. --insecure_skip_tls_verify restores the previous unverified"
+  echo "  behaviour, which exposes the bearer token to anyone able to intercept"
+  echo "  the connection; it should only ever be a temporary measure."
+  exit 1
+fi
 
 # Plaintext that sops produces, and the rendered manifest that embeds it, must
 # not outlive this run: CI workspaces are cached and archived, so leaving any of
@@ -119,6 +156,34 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# Connection options for every kubectl call. The API server certificate is
+# verified by default: the previous unconditional --insecure-skip-tls-verify
+# sent the bearer token to whatever host answered on KUBERNETES_SERVER, so a
+# DNS hijack or MITM on the CI network could capture a cluster credential and
+# silently rewrite the manifests being applied.
+KUBECTL_OPTS=(--server="${KUBERNETES_SERVER}" --token="${KUBERNETES_TOKEN}")
+if [[ -n "${INSECURE_SKIP_TLS_VERIFY}" ]]; then
+  echo "WARNING: --insecure_skip_tls_verify was passed; the API server certificate will NOT be verified"
+  KUBECTL_OPTS+=(--insecure-skip-tls-verify)
+elif [[ -f "${KUBERNETES_CA_CERT}" ]]; then
+  KUBECTL_OPTS+=(--certificate-authority="${KUBERNETES_CA_CERT}")
+else
+  # Not a file, so treat it as the certificate itself: CI systems normally carry
+  # it inline, either as PEM or base64-encoded PEM.
+  CA_FILE="$(mktemp)"
+  CLEANUP_FILES+=("${CA_FILE}")
+  if [[ "${KUBERNETES_CA_CERT}" == *"BEGIN CERTIFICATE"* ]]; then
+    printf '%s\n' "${KUBERNETES_CA_CERT}" > "${CA_FILE}"
+  else
+    printf '%s' "${KUBERNETES_CA_CERT}" | base64 --decode > "${CA_FILE}" 2>/dev/null || true
+  fi
+  if ! grep -q "BEGIN CERTIFICATE" "${CA_FILE}"; then
+    echo "--kubernetes_ca_cert is neither a readable file, a PEM certificate, nor base64-encoded PEM"
+    exit 1
+  fi
+  KUBECTL_OPTS+=(--certificate-authority="${CA_FILE}")
+fi
 
 PRE_PWD=`pwd`
 cd $KUSTOMIZATION_PATH || exit 1
@@ -153,15 +218,21 @@ EOF
 fi
 
 kustomize build . > kubernetes.yaml
-kubectl --server=$KUBERNETES_SERVER --insecure-skip-tls-verify --token $KUBERNETES_TOKEN apply -f kubernetes.yaml
+kubectl "${KUBECTL_OPTS[@]}" apply -f kubernetes.yaml
 
-DIR="$KUSTOMIZATION_PATH/../../common"
-echo "Looking for common kubernetes resource file in ${DIR}..."
-if [ -d "$DIR" ]; then
-  for entry in "$DIR"/*
+# Resolved from the kustomization directory we are already in. Deriving it from
+# the relative --kustomization_path resolved against the wrong base after the cd,
+# and `-f "$DIR"/"$entry"` doubled the path, because the glob already yields a
+# full path. Both were harmless while failures were ignored; under `set -e` they
+# would abort the run.
+COMMON_DIR="$(pwd)/../../common"
+echo "Looking for common kubernetes resource files in ${COMMON_DIR}..."
+if [ -d "$COMMON_DIR" ]; then
+  for entry in "$COMMON_DIR"/*
     do
+      [ -e "$entry" ] || continue # an empty directory leaves the glob unexpanded
       echo Found "$entry"
-      kubectl --server=$KUBERNETES_SERVER --insecure-skip-tls-verify --token $KUBERNETES_TOKEN apply -f "$DIR"/"$entry"
+      kubectl "${KUBECTL_OPTS[@]}" apply -f "$entry"
     done
 fi
 
