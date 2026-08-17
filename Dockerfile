@@ -8,6 +8,18 @@ ENV DEBIAN_FRONTEND=noninteractive
 ARG KUBERNETES_MINOR=1.36
 ARG KUSTOMIZE_VERSION=5.8.1
 ARG SOPS_VERSION=3.13.3
+ARG AWSCLI_VERSION=2.36.24
+
+# SHA-256 of each artefact fetched outside apt, recorded here so a substituted
+# or re-published upload fails the build rather than being installed. Because
+# these live in git, they also detect a change made upstream after review.
+# Bump them together with the version above; upstream publishes its own values
+# at <kustomize release>/checksums.txt and <sops release>/sops-vX.checksums.txt.
+# The apt installs need no equivalent: kubectl, docker and gcloud all come from
+# repositories apt verifies against a signed-by keyring.
+ARG KUSTOMIZE_SHA256=029a7f0f4e1932c52a0476cf02a0fd855c0bb85694b82c338fc648dcb53a819d
+ARG SOPS_SHA256=e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b
+ARG AWSCLI_SHA256=18a0807c25cb5b1737c652c554ab40404f6928dac677e1e263bbc19e16acd2fa
 
 # Each apt layer runs its own update and drops the package lists afterwards.
 # Sharing a single update across later layers let a cached update pair with a
@@ -39,7 +51,10 @@ RUN apt-get update \
 # Installing AWS CLI v2. The bundle ships its own Python runtime, so the
 # python3-venv package the earlier v1 install pulled in is no longer needed.
 # The archive is unpacked under /tmp and removed, rather than being left in /.
-RUN curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tmp/awscliv2.zip \
+# The versioned URL replaces the rolling awscli-exe-linux-x86_64.zip, whose
+# contents change with every release and so cannot be checksummed.
+RUN curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-${AWSCLI_VERSION}.zip" -o /tmp/awscliv2.zip \
+ && echo "${AWSCLI_SHA256}  /tmp/awscliv2.zip" | sha256sum -c - \
  && unzip -q /tmp/awscliv2.zip -d /tmp \
  && /tmp/aws/install \
  && rm -rf /tmp/awscliv2.zip /tmp/aws
@@ -54,11 +69,20 @@ RUN echo "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.
 # Installing kustomize (pinned release binary). This previously piped
 # install_kustomize.sh from the master branch straight into a shell, so the
 # installed version, and the installer itself, could change between builds.
-RUN curl -fsSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv${KUSTOMIZE_VERSION}/kustomize_v${KUSTOMIZE_VERSION}_linux_amd64.tar.gz" -o /tmp/kustomize.tar.gz && tar -xzf /tmp/kustomize.tar.gz -C /usr/local/bin kustomize && rm /tmp/kustomize.tar.gz && chmod +x /usr/local/bin/kustomize && kustomize version
+RUN curl -fsSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv${KUSTOMIZE_VERSION}/kustomize_v${KUSTOMIZE_VERSION}_linux_amd64.tar.gz" -o /tmp/kustomize.tar.gz \
+ && echo "${KUSTOMIZE_SHA256}  /tmp/kustomize.tar.gz" | sha256sum -c - \
+ && tar -xzf /tmp/kustomize.tar.gz -C /usr/local/bin kustomize \
+ && rm /tmp/kustomize.tar.gz \
+ && chmod +x /usr/local/bin/kustomize \
+ && kustomize version
 
 # Installing sops. -f makes curl fail on an HTTP error instead of writing the
-# error page out as the binary.
-RUN curl -fsSL "https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.amd64" -o /usr/local/bin/sops && chmod +x /usr/local/bin/sops
+# error page out as the binary. It lands in /tmp first so nothing is installed
+# until the checksum has been confirmed.
+RUN curl -fsSL "https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.amd64" -o /tmp/sops \
+ && echo "${SOPS_SHA256}  /tmp/sops" | sha256sum -c - \
+ && install -m 0755 /tmp/sops /usr/local/bin/sops \
+ && rm -f /tmp/sops
 
 # Installing binaries
 COPY ./bin/docker_image_pusher /bin/docker_image_pusher
