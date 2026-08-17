@@ -203,20 +203,17 @@ the key is absent.
 ## Cluster permissions
 
 `gke_deployer` authenticates as whichever service account `GOOGLE_AUTH`
-identifies. In-cluster, deployments were historically performed by a
-`deployer` ServiceAccount in the `default` namespace, bound per target
-namespace to:
+identifies. In every namespace it deploys to, that identity needs:
 
-- the built-in `edit` ClusterRole;
-- a ClusterRole granting `get,list,watch,create,update,patch,delete` on
-  `managedcertificates` in `networking.gke.io`;
-- a ClusterRole granting the same verbs on `backendconfigs` in
-  `cloud.google.com`.
+- the built-in `edit` ClusterRole, or equivalent permissions on the resources
+  being applied;
+- `get,list,watch,create,update,patch,delete` on `managedcertificates` in the
+  `networking.gke.io` API group;
+- the same verbs on `backendconfigs` in the `cloud.google.com` API group.
 
-The last two exist because the built-in roles do not cover the GKE ingress
-CRDs. A manifest for this previously lived at `bin/deployer_access.yaml`; it
-had gone stale and was removed, but it can be recovered from git history
-(`git show 2b704e7:bin/deployer_access.yaml`) as a starting point.
+The last two are required because the built-in roles do not cover the GKE
+ingress CRDs, so a deployment that includes a ManagedCertificate or a
+BackendConfig will be rejected without them.
 
 ## Updating the tooling
 
