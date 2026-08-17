@@ -151,11 +151,11 @@ GCP_KEY_FILE="$(mktemp)"
 CLEANUP_FILES+=("${GCP_KEY_FILE}")
 printf '%s' "${GOOGLE_AUTH}" > "${GCP_KEY_FILE}"
 gcloud auth activate-service-account --key-file "${GCP_KEY_FILE}"
-gcloud --quiet config set project ${GCP_PROJECT}
-gcloud container clusters get-credentials ${GKE_CLUSTER_NAME} --region=${GKE_CLUSTER_REGION}
+gcloud --quiet config set project "${GCP_PROJECT}"
+gcloud container clusters get-credentials "${GKE_CLUSTER_NAME}" --region="${GKE_CLUSTER_REGION}"
 
-PRE_PWD=`pwd`
-cd $KUSTOMIZATION_PATH || exit 1
+PRE_PWD="$(pwd)"
+cd "${KUSTOMIZATION_PATH}" || exit 1
 if [ -f "secfiles.yaml" ]; then
     echo "secfiles.yaml exists. Sopsing..."
     CLEANUP_FILES+=("$(pwd)/secfiles_unencrypted.yaml")
@@ -163,7 +163,7 @@ if [ -f "secfiles.yaml" ]; then
 fi
 CLEANUP_FILES+=("$(pwd)/secret_unencrypted.yaml" "$(pwd)/kubernetes.yaml")
 sops -d secret.yaml > secret_unencrypted.yaml
-kustomize edit set image ${DOCKER_REPOSITORY}=${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}
+kustomize edit set image "${DOCKER_REPOSITORY}=${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}"
 if [[ -n "${K8S_CONFIGMAP_MANUAL_DOCKERIMAGE_SHA256}" ]]; then
   cat <<EOF >manual_dockerimage_sha256.json
 [
@@ -172,7 +172,7 @@ if [[ -n "${K8S_CONFIGMAP_MANUAL_DOCKERIMAGE_SHA256}" ]]; then
    "value": "$K8S_CONFIGMAP_MANUAL_DOCKERIMAGE_SHA256"}
 ]
 EOF
-  kustomize edit add patch --path manual_dockerimage_sha256.json --kind ConfigMap --name $K8S_CONFIGMAP_NAME --namespace $K8S_CONFIGMAP_NAMESPACE --version v1
+  kustomize edit add patch --path manual_dockerimage_sha256.json --kind ConfigMap --name "${K8S_CONFIGMAP_NAME}" --namespace "${K8S_CONFIGMAP_NAMESPACE}" --version v1
 fi
 
 if [[ -n "${K8S_CONFIGMAP_AUTO_DOCKERIMAGE_URL}" ]]; then
@@ -183,7 +183,7 @@ if [[ -n "${K8S_CONFIGMAP_AUTO_DOCKERIMAGE_URL}" ]]; then
    "value": "${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}"}
 ]
 EOF
-  kustomize edit add patch --path auto_dockerimage_url.json --kind ConfigMap --name $K8S_CONFIGMAP_NAME --namespace $K8S_CONFIGMAP_NAMESPACE --version v1
+  kustomize edit add patch --path auto_dockerimage_url.json --kind ConfigMap --name "${K8S_CONFIGMAP_NAME}" --namespace "${K8S_CONFIGMAP_NAMESPACE}" --version v1
 fi
 
 kustomize build . > kubernetes.yaml
@@ -205,7 +205,7 @@ if [ -d "$COMMON_DIR" ]; then
     done
 fi
 
-cd $PRE_PWD
+cd "${PRE_PWD}"
 
 #echo "Number files in SEARCH PATH with EXTENSION:" $(ls -1 "${SEARCHPATH}"/*."${EXTENSION}" | wc -l)
 #if [[ -n $1 ]]; then

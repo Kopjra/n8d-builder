@@ -6,6 +6,30 @@
 #      nothing and reporting success.
 set -euo pipefail
 
+# Print the value of the first `key: value` mapping whose key matches exactly.
+# This replaces `grep $KEY | cut -d: -f2 | tr -d ' '`, which matched the key
+# anywhere in the line including inside other values, truncated any value
+# containing a colon, concatenated every match, and stripped spaces from within
+# the value. Exits non-zero when the key is absent.
+_yaml_value() {
+  awk -v key="$1" '
+    found { next }
+    {
+      line = $0
+      sub(/^[[:space:]]+/, "", line)
+      idx = index(line, ":")
+      if (idx == 0) next
+      if (substr(line, 1, idx - 1) != key) next
+      value = substr(line, idx + 1)
+      sub(/^[[:space:]]+/, "", value)
+      sub(/[[:space:]]+$/, "", value)
+      print value
+      found = 1
+    }
+    END { if (!found) exit 1 }
+  '
+}
+
 # Declared up front because `set -u` aborts on an unset variable and these are
 # only populated when the corresponding flag is passed.
 KUSTOMIZATION_PATH=""
@@ -21,7 +45,9 @@ case $key in
     shift # past argument
     shift # past value
     ;;
-    --secret-key)
+    # This reads a ConfigMap, so --config_key is the accurate name.
+    # --secret-key is kept because existing callers pass it.
+    --config_key|--secret-key)
     CONFIG_KEY="$2"
     shift # past argument
     shift # past value
@@ -47,7 +73,13 @@ if [[ -z "${CONFIG_KEY}" ]]; then
   exit 1
 fi
 
-PRE_PWD=`pwd`
-cd $KUSTOMIZATION_PATH
-cat configmap.yaml | grep $CONFIG_KEY | cut -d":" -f2 | tr -d ' '
-cd $PRE_PWD
+PRE_PWD="$(pwd)"
+cd "$KUSTOMIZATION_PATH"
+
+if ! VALUE="$(_yaml_value "${CONFIG_KEY}" < configmap.yaml)"; then
+  echo "No key named ${CONFIG_KEY} in configmap.yaml" >&2
+  exit 1
+fi
+printf '%s\n' "${VALUE}"
+
+cd "$PRE_PWD"

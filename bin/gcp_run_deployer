@@ -103,5 +103,18 @@ GCP_KEY_FILE="$(mktemp)"
 trap 'rm -f "${GCP_KEY_FILE}"' EXIT
 printf '%s' "${GOOGLE_AUTH}" > "${GCP_KEY_FILE}"
 gcloud auth activate-service-account --key-file "${GCP_KEY_FILE}"
-gcloud --quiet config set project ${GCP_PROJECT}
-sh -c "gcloud run deploy $NAME --image=${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG} $PARAMS"
+gcloud --quiet config set project "${GCP_PROJECT}"
+
+# --params arrives as one string that has to become several gcloud flags. It
+# used to be interpolated into `sh -c`, which re-parsed the whole command line,
+# so anything in PARAMS or NAME was executed as shell syntax. xargs splits the
+# string the same way a shell would, honouring quoted values that contain
+# spaces, but treats $(...), backticks and ; as ordinary characters.
+PARAMS_ARRAY=()
+while IFS= read -r _param; do
+  PARAMS_ARRAY+=("${_param}")
+done < <(printf '%s' "${PARAMS}" | xargs printf '%s\n')
+
+gcloud run deploy "${NAME}" \
+  --image="${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}" \
+  "${PARAMS_ARRAY[@]}"

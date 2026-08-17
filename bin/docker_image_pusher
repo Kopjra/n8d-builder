@@ -130,13 +130,13 @@ if [[ $USE_GCP == "1" ]]; then
   trap 'rm -f "${GCP_KEY_FILE}"' EXIT
   printf '%s' "${GOOGLE_AUTH}" > "${GCP_KEY_FILE}"
   gcloud auth activate-service-account --key-file "${GCP_KEY_FILE}"
-  gcloud --quiet config set project ${GCP_PROJECT}
+  gcloud --quiet config set project "${GCP_PROJECT}"
   # Log in to the registry we are actually pushing to. eu.gcr.io used to be
   # hardcoded here, which only ever worked for one Container Registry location
   # and silently ignored --docker_registry.
   gcloud auth print-access-token | docker login -u oauth2accesstoken --password-stdin "https://$(_registry_host "${DOCKER_REGISTRY}")"
-  docker tag ${LOCAL_IMAGE_FULLNAME} ${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}
-  docker push ${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}
+  docker tag "${LOCAL_IMAGE_FULLNAME}" "${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}"
+  docker push "${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}"
 fi
 
 if [[ $USE_AWS == "1" ]]; then
@@ -157,12 +157,12 @@ if [[ $USE_AWS == "1" ]]; then
   # installs. get-login-password is the replacement; unlike the v1 command it
   # does not derive the registry endpoint, so pass it explicitly.
   aws ecr get-login-password --region "${AWS_DEFAULT_REGION}" | docker login --username AWS --password-stdin "$(_registry_host "${DOCKER_REGISTRY}")"
-  docker tag ${LOCAL_IMAGE_FULLNAME} ${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}
-  docker push ${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}
+  docker tag "${LOCAL_IMAGE_FULLNAME}" "${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}"
+  docker push "${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}"
 fi
 
 if [[ -n "${EXPORT_PATH}" ]]; then
-  docker save -o $EXPORT_PATH $LOCAL_IMAGE_FULLNAME
+  docker save -o "${EXPORT_PATH}" "${LOCAL_IMAGE_FULLNAME}"
 fi
 
 #echo "Number files in SEARCH PATH with EXTENSION:" $(ls -1 "${SEARCHPATH}"/*."${EXTENSION}" | wc -l)

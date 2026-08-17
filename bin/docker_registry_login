@@ -85,7 +85,7 @@ if [[ $USE_GCP == "1" ]]; then
   trap 'rm -f "${GCP_KEY_FILE}"' EXIT
   printf '%s' "${GOOGLE_AUTH}" > "${GCP_KEY_FILE}"
   gcloud auth activate-service-account --key-file "${GCP_KEY_FILE}"
-  gcloud --quiet config set project ${GCP_PROJECT}
+  gcloud --quiet config set project "${GCP_PROJECT}"
   # Log in to the registry named by --docker_registry. eu.gcr.io used to be
   # hardcoded here, which only ever worked for one Container Registry location.
   # There is no way to derive an Artifact Registry host, since it is regional
