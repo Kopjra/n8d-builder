@@ -1,0 +1,51 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # The image installs OS packages and release binaries that are not pinned by
+    # digest, so its contents drift even when this repository does not change. A
+    # weekly rebuild surfaces upstream breakage and newly disclosed
+    # vulnerabilities instead of leaving them to be discovered during a deploy.
+    - cron: '0 6 * * 1'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: docker/setup-buildx-action@v4.2.0
+
+      - name: Build image
+        uses: docker/build-push-action@v7.3.0
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: n8d-builder:ci
+
+      # A build that succeeds but produces an unusable binary is the failure
+      # mode worth catching here: an HTTP error page saved as an executable, or
+      # an archive that extracted nothing.
+      - name: Verify the installed tooling
+        run: |
+          docker run --rm n8d-builder:ci kubectl version --client
+          docker run --rm n8d-builder:ci kustomize version
+          docker run --rm n8d-builder:ci sops --version
+          docker run --rm n8d-builder:ci aws --version
+          docker run --rm n8d-builder:ci gcloud version
+
+      # Reports only. Turn exit-code to '1' once the existing findings have been
+      # triaged, so that new HIGH/CRITICAL findings fail the build.
+      - name: Scan for vulnerabilities
+        uses: aquasecurity/trivy-action@0.36.0
+        with:
+          image-ref: n8d-builder:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          format: table
+          exit-code: '0'

@@ -1,0 +1,5 @@
+# Only bin/ is copied into the image. Excluding everything else keeps the build
+# context small and stops unrelated edits (README, editor state, git history)
+# from invalidating the build cache.
+*
+!bin/

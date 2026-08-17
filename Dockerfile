@@ -1,4 +1,4 @@
-FROM buildpack-deps:noble
+FROM buildpack-deps:resolute
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -9,11 +9,22 @@ ARG KUBERNETES_MINOR=1.36
 ARG KUSTOMIZE_VERSION=5.8.1
 ARG SOPS_VERSION=3.13.3
 
+# Each apt layer runs its own update and drops the package lists afterwards.
+# Sharing a single update across later layers let a cached update pair with a
+# much newer install, resolving package versions against a stale index.
+
 # Installing kubectl
-RUN apt update && apt install -y apt-transport-https ca-certificates curl gnupg && curl -fsSL https://pkgs.k8s.io/core:/stable:/v${KUBERNETES_MINOR}/deb/Release.key | gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg && chmod 644 /etc/apt/keyrings/kubernetes-apt-keyring.gpg && echo "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v${KUBERNETES_MINOR}/deb/ /" | tee /etc/apt/sources.list.d/kubernetes.list && chmod 644 /etc/apt/sources.list.d/kubernetes.list && apt update && apt install -y kubectl
+RUN apt-get update \
+ && apt-get install -y apt-transport-https ca-certificates curl gnupg \
+ && curl -fsSL "https://pkgs.k8s.io/core:/stable:/v${KUBERNETES_MINOR}/deb/Release.key" | gpg --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg \
+ && chmod 644 /etc/apt/keyrings/kubernetes-apt-keyring.gpg \
+ && echo "deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v${KUBERNETES_MINOR}/deb/ /" > /etc/apt/sources.list.d/kubernetes.list \
+ && chmod 644 /etc/apt/sources.list.d/kubernetes.list \
+ && apt-get update && apt-get install -y kubectl \
+ && rm -rf /var/lib/apt/lists/*
 
 # Add Docker's official GPG key:
-RUN apt install -y ca-certificates curl && install -m 0755 -d /etc/apt/keyrings && curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc && chmod a+r /etc/apt/keyrings/docker.asc
+RUN install -m 0755 -d /etc/apt/keyrings && curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc && chmod a+r /etc/apt/keyrings/docker.asc
 RUN tee /etc/apt/sources.list.d/docker.sources <<EOF
 Types: deb
 URIs: https://download.docker.com/linux/ubuntu
@@ -21,14 +32,24 @@ Suites: $(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")
 Components: stable
 Signed-By: /etc/apt/keyrings/docker.asc
 EOF
-RUN apt update && apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+RUN apt-get update \
+ && apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin \
+ && rm -rf /var/lib/apt/lists/*
 
-# Installing AWS CLI
-#RUN apt-get install -y awscli
-RUN apt-get install -y python3.12-venv && curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip" && unzip awscliv2.zip && ./aws/install
+# Installing AWS CLI v2. The bundle ships its own Python runtime, so the
+# python3-venv package the earlier v1 install pulled in is no longer needed.
+# The archive is unpacked under /tmp and removed, rather than being left in /.
+RUN curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tmp/awscliv2.zip \
+ && unzip -q /tmp/awscliv2.zip -d /tmp \
+ && /tmp/aws/install \
+ && rm -rf /tmp/awscliv2.zip /tmp/aws
 
 # Installing gcloud
-RUN echo "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main" | tee -a /etc/apt/sources.list.d/google-cloud-sdk.list && curl https://packages.cloud.google.com/apt/doc/apt-key.gpg | gpg --dearmor -o /usr/share/keyrings/cloud.google.gpg && apt-get update -y && apt-get install google-cloud-cli -y && apt-get install -y google-cloud-cli-gke-gcloud-auth-plugin
+RUN echo "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main" > /etc/apt/sources.list.d/google-cloud-sdk.list \
+ && curl -fsSL https://packages.cloud.google.com/apt/doc/apt-key.gpg | gpg --dearmor -o /usr/share/keyrings/cloud.google.gpg \
+ && apt-get update \
+ && apt-get install -y google-cloud-cli google-cloud-cli-gke-gcloud-auth-plugin \
+ && rm -rf /var/lib/apt/lists/*
 
 # Installing kustomize (pinned release binary). This previously piped
 # install_kustomize.sh from the master branch straight into a shell, so the
