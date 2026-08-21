@@ -42,7 +42,7 @@ jobs:
       # Reports only. Turn exit-code to '1' once the existing findings have been
       # triaged, so that new HIGH/CRITICAL findings fail the build.
       - name: Scan for vulnerabilities
-        uses: aquasecurity/trivy-action@0.36.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: n8d-builder:ci
           severity: HIGH,CRITICAL
