@@ -1,6 +1,25 @@
 #!/bin/bash
+# -e   a failing command aborts the run instead of being ignored
+# -u   an unset variable is an error rather than an empty string
+# -o pipefail  a pipeline fails if any stage fails, not just the last one
+set -euo pipefail
 
-POSITIONAL=()
+# Declared up front because `set -u` aborts on an unset variable and these are
+# only populated when the corresponding flag is passed.
+KUSTOMIZATION_PATH=""
+GCP_PROJECT=""
+GKE_CLUSTER_NAME=""
+GKE_CLUSTER_REGION=""
+DOCKER_REGISTRY=""
+DOCKER_REPOSITORY=""
+DOCKER_TAG=""
+K8S_CONFIGMAP_NAME=""
+K8S_CONFIGMAP_NAMESPACE=""
+K8S_CONFIGMAP_MANUAL_DOCKERIMAGE_SHA256=""
+K8S_CONFIGMAP_AUTO_DOCKERIMAGE_URL=""
+# Supplied through the environment rather than a flag.
+: "${GOOGLE_AUTH:=}"
+
 while [[ $# -gt 0 ]]
 do
 key="$1"
@@ -65,11 +84,10 @@ case $key in
     #POSITIONAL+=("$1") # save it in an array for later
     #shift # past argument
     echo "Unknown option(s) $1 $2"
-    return -3
+    exit 3
     ;;
 esac
 done
-set -- "${POSITIONAL[@]}" # restore positional parameters
 
 echo "DOCKER_REGISTRY       = ${DOCKER_REGISTRY}"
 echo "DOCKER_REPOSITORY     = ${DOCKER_REPOSITORY}"
@@ -81,51 +99,71 @@ echo "GKE_CLUSTER_REGION    = ${GKE_CLUSTER_REGION}"
 
 if [[ -z "${KUSTOMIZATION_PATH}" ]]; then
   echo "KUSTOMIZATION_PATH is a mandatory argument"
-  return -1
+  exit 1
 fi
 if [[ -z "${GCP_PROJECT}" ]]; then
   echo "GCP_PROJECT is a mandatory argument"
-  return 2
+  exit 2
 fi
 if [[ -z "${GKE_CLUSTER_NAME}" ]]; then
   echo "GKE_CLUSTER_NAME is a mandatory argument"
-  return -1
+  exit 1
 fi
 if [[ -z "${GKE_CLUSTER_REGION}" ]]; then
   echo "GKE_CLUSTER_REGION is a mandatory argument"
-  return -1
+  exit 1
 fi
 if [[ -z "${DOCKER_REGISTRY}" ]]; then
   echo "DOCKER_REGISTRY is a mandatory argument"
-  return -1
+  exit 1
 fi
 if [[ -z "${DOCKER_REPOSITORY}" ]]; then
   echo "DOCKER_REPOSITORY is a mandatory argument"
-  return -1
+  exit 1
 fi
 if [[ -z "${DOCKER_TAG}" ]]; then
   echo "DOCKER_TAG is a mandatory argument"
-  return -1
+  exit 1
 fi
 if [[ -z "${GOOGLE_AUTH}" ]]; then
   echo "GOOGLE_AUTH environmental variable must be set when using gcp"
-  return -2
+  exit 2
 fi
 
-# Log into gcloud
-echo ${GOOGLE_AUTH} > ${HOME}/gcp-key.json
-gcloud auth activate-service-account --key-file ${HOME}/gcp-key.json
-gcloud --quiet config set project ${GCP_PROJECT}
-gcloud container clusters get-credentials ${GKE_CLUSTER_NAME} --region=${GKE_CLUSTER_REGION}
+# Credential material that must not outlive this run: the service-account key,
+# the plaintext sops produces, and the rendered manifest that embeds it. CI
+# workspaces are cached and archived, so leaving any of it behind leaks it. The
+# trap is registered before the files are created, so a failure in gcloud, sops,
+# kustomize or kubectl still removes whatever already exists.
+CLEANUP_FILES=()
+cleanup() {
+  if [[ ${#CLEANUP_FILES[@]} -gt 0 ]]; then
+    rm -f "${CLEANUP_FILES[@]}"
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-PRE_PWD=`pwd`
-cd $KUSTOMIZATION_PATH
+# Log into gcloud. mktemp creates the key file with 0600 permissions, and
+# printf avoids the word splitting and glob expansion of an unquoted echo.
+GCP_KEY_FILE="$(mktemp)"
+CLEANUP_FILES+=("${GCP_KEY_FILE}")
+printf '%s' "${GOOGLE_AUTH}" > "${GCP_KEY_FILE}"
+gcloud auth activate-service-account --key-file "${GCP_KEY_FILE}"
+gcloud --quiet config set project "${GCP_PROJECT}"
+gcloud container clusters get-credentials "${GKE_CLUSTER_NAME}" --region="${GKE_CLUSTER_REGION}"
+
+PRE_PWD="$(pwd)"
+cd "${KUSTOMIZATION_PATH}" || exit 1
 if [ -f "secfiles.yaml" ]; then
     echo "secfiles.yaml exists. Sopsing..."
+    CLEANUP_FILES+=("$(pwd)/secfiles_unencrypted.yaml")
     sops -d secfiles.yaml > secfiles_unencrypted.yaml
 fi
+CLEANUP_FILES+=("$(pwd)/secret_unencrypted.yaml" "$(pwd)/kubernetes.yaml")
 sops -d secret.yaml > secret_unencrypted.yaml
-kustomize edit set image ${DOCKER_REPOSITORY}=${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}
+kustomize edit set image "${DOCKER_REPOSITORY}=${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}"
 if [[ -n "${K8S_CONFIGMAP_MANUAL_DOCKERIMAGE_SHA256}" ]]; then
   cat <<EOF >manual_dockerimage_sha256.json
 [
@@ -134,7 +172,7 @@ if [[ -n "${K8S_CONFIGMAP_MANUAL_DOCKERIMAGE_SHA256}" ]]; then
    "value": "$K8S_CONFIGMAP_MANUAL_DOCKERIMAGE_SHA256"}
 ]
 EOF
-  kustomize edit add patch --path manual_dockerimage_sha256.json --kind ConfigMap --name $K8S_CONFIGMAP_NAME --namespace $K8S_CONFIGMAP_NAMESPACE --version v1
+  kustomize edit add patch --path manual_dockerimage_sha256.json --kind ConfigMap --name "${K8S_CONFIGMAP_NAME}" --namespace "${K8S_CONFIGMAP_NAMESPACE}" --version v1
 fi
 
 if [[ -n "${K8S_CONFIGMAP_AUTO_DOCKERIMAGE_URL}" ]]; then
@@ -145,24 +183,29 @@ if [[ -n "${K8S_CONFIGMAP_AUTO_DOCKERIMAGE_URL}" ]]; then
    "value": "${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}"}
 ]
 EOF
-  kustomize edit add patch --path auto_dockerimage_url.json --kind ConfigMap --name $K8S_CONFIGMAP_NAME --namespace $K8S_CONFIGMAP_NAMESPACE --version v1
+  kustomize edit add patch --path auto_dockerimage_url.json --kind ConfigMap --name "${K8S_CONFIGMAP_NAME}" --namespace "${K8S_CONFIGMAP_NAMESPACE}" --version v1
 fi
 
 kustomize build . > kubernetes.yaml
 kubectl apply -f kubernetes.yaml
-rm secret_unencrypted.yaml kubernetes.yaml
 
-DIR="$KUSTOMIZATION_PATH/../../common"
-echo "Looking for common kubernetes resource file in ${DIR}..."
-if [ -d "$DIR" ]; then
-  for entry in "$DIR"/*
+# Resolved from the kustomization directory we are already in. Deriving it from
+# the relative --kustomization_path resolved against the wrong base after the cd,
+# and `-f "$DIR"/"$entry"` doubled the path, because the glob already yields a
+# full path. Both were harmless while failures were ignored; under `set -e` they
+# would abort the run.
+COMMON_DIR="$(pwd)/../../common"
+echo "Looking for common kubernetes resource files in ${COMMON_DIR}..."
+if [ -d "$COMMON_DIR" ]; then
+  for entry in "$COMMON_DIR"/*
     do
+      [ -e "$entry" ] || continue # an empty directory leaves the glob unexpanded
       echo Found "$entry"
-      kubectl apply -f "$DIR"/"$entry"
+      kubectl apply -f "$entry"
     done
 fi
 
-cd $PRE_PWD
+cd "${PRE_PWD}"
 
 #echo "Number files in SEARCH PATH with EXTENSION:" $(ls -1 "${SEARCHPATH}"/*."${EXTENSION}" | wc -l)
 #if [[ -n $1 ]]; then

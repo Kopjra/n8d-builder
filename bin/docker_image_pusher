@@ -1,6 +1,36 @@
 #!/bin/bash
+# -e   a failing command aborts the run instead of being ignored
+# -u   an unset variable is an error rather than an empty string
+# -o pipefail  a pipeline fails if any stage fails, not just the last one
+set -euo pipefail
 
-POSITIONAL=()
+# Report whether a sensitive value is set, without printing the value itself.
+# Credentials echoed here would otherwise be persisted in CI build logs.
+_redact() { if [[ -n "$1" ]]; then echo "<set>"; else echo "<unset>"; fi; }
+
+# docker login takes the registry host on its own, but DOCKER_REGISTRY carries
+# the path prefix as well, because it is also used to build the image
+# reference: Artifact Registry images are
+# <region>-docker.pkg.dev/<project>/<repo>/<image>. Strip anything from the
+# first slash onwards.
+_registry_host() { printf '%s' "${1%%/*}"; }
+
+# Declared up front because `set -u` aborts on an unset variable and these are
+# only populated when the corresponding flag is passed.
+USE_GCP=""
+USE_AWS=""
+GCP_PROJECT=""
+LOCAL_IMAGE_FULLNAME=""
+DOCKER_REGISTRY=""
+DOCKER_REPOSITORY=""
+DOCKER_TAG=""
+EXPORT_PATH=""
+# Supplied through the environment rather than a flag.
+: "${AWS_ACCESS_KEY_ID:=}"
+: "${AWS_SECRET_ACCESS_KEY:=}"
+: "${AWS_DEFAULT_REGION:=}"
+: "${GOOGLE_AUTH:=}"
+
 while [[ $# -gt 0 ]]
 do
 key="$1"
@@ -48,18 +78,17 @@ case $key in
     #POSITIONAL+=("$1") # save it in an array for later
     #shift # past argument
     echo "Unknown option(s) $1 $2"
-    return 3
+    exit 3
     ;;
 esac
 done
-set -- "${POSITIONAL[@]}" # restore positional parameters
 
 echo "USE_GCP               = ${USE_GCP}"
 echo "USE_AWS               = ${USE_AWS}"
-echo "AWS_ACCESS_KEY_ID     = ${AWS_ACCESS_KEY_ID}"
-echo "AWS_SECRET_ACCESS_KEY = ${AWS_SECRET_ACCESS_KEY}"
+echo "AWS_ACCESS_KEY_ID     = $(_redact "${AWS_ACCESS_KEY_ID}")"
+echo "AWS_SECRET_ACCESS_KEY = $(_redact "${AWS_SECRET_ACCESS_KEY}")"
 echo "AWS_DEFAULT_REGION    = ${AWS_DEFAULT_REGION}"
-echo "GOOGLE_AUTH           = ${GOOGLE_AUTH}"
+echo "GOOGLE_AUTH           = $(_redact "${GOOGLE_AUTH}")"
 echo "GCP_PROJECT           = ${GCP_PROJECT}"
 echo "LOCAL_IMAGE_FULLNAME  = ${LOCAL_IMAGE_FULLNAME}"
 echo "DOCKER_REGISTRY       = ${DOCKER_REGISTRY}"
@@ -69,63 +98,71 @@ echo "EXPORT_PATH           = ${EXPORT_PATH}"
 
 if [[ -z "${LOCAL_IMAGE_FULLNAME}" ]]; then
   echo "LOCAL_IMAGE_FULLNAME is a mandatory argument"
-  return 1
+  exit 1
 fi
 if [[ -z "${DOCKER_REGISTRY}" ]]; then
   echo "DOCKER_REGISTRY is a mandatory argument"
-  return 1
+  exit 1
 fi
 if [[ -z "${DOCKER_REPOSITORY}" ]]; then
   echo "DOCKER_REPOSITORY is a mandatory argument"
-  return 1
+  exit 1
 fi
 if [[ -z "${DOCKER_TAG}" ]]; then
   echo "DOCKER_TAG is a mandatory argument"
-  return 1
+  exit 1
 fi
 
 if [[ $USE_GCP == "1" ]]; then
   if [[ -z "${GOOGLE_AUTH}" ]]; then
     echo "GOOGLE_AUTH environmental variable must be set when using gcp"
-    return 2
+    exit 2
   fi
   if [[ -z "${GCP_PROJECT}" ]]; then
     echo "GCP_PROJECT argument must be set when using gcp"
-    return 2
+    exit 2
   fi
 
-  echo ${GOOGLE_AUTH} > ${HOME}/gcp-key.json
-  gcloud auth activate-service-account --key-file ${HOME}/gcp-key.json
-  gcloud --quiet config set project ${GCP_PROJECT}
-  gcloud auth print-access-token | docker login -u oauth2accesstoken --password-stdin https://eu.gcr.io
-  docker tag ${LOCAL_IMAGE_FULLNAME} ${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}
-  docker push ${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_IMAGE_TAG}
+  # mktemp creates the key file with 0600 permissions, and printf avoids the
+  # word splitting and glob expansion of an unquoted echo. The trap removes the
+  # key even if gcloud, docker login or the push fails.
+  GCP_KEY_FILE="$(mktemp)"
+  trap 'rm -f "${GCP_KEY_FILE}"' EXIT
+  printf '%s' "${GOOGLE_AUTH}" > "${GCP_KEY_FILE}"
+  gcloud auth activate-service-account --key-file "${GCP_KEY_FILE}"
+  gcloud --quiet config set project "${GCP_PROJECT}"
+  # Log in to the registry we are actually pushing to. eu.gcr.io used to be
+  # hardcoded here, which only ever worked for one Container Registry location
+  # and silently ignored --docker_registry.
+  gcloud auth print-access-token | docker login -u oauth2accesstoken --password-stdin "https://$(_registry_host "${DOCKER_REGISTRY}")"
+  docker tag "${LOCAL_IMAGE_FULLNAME}" "${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}"
+  docker push "${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}"
 fi
 
 if [[ $USE_AWS == "1" ]]; then
   if [[ -z "${AWS_ACCESS_KEY_ID}" ]]; then
     echo "AWS_ACCESS_KEY_ID environmental variable must be set when using aws"
-    return 2
+    exit 2
   fi
   if [[ -z "${AWS_SECRET_ACCESS_KEY}" ]]; then
     echo "AWS_SECRET_ACCESS_KEY environmental variable must be set when using aws"
-    return 2
+    exit 2
   fi
   if [[ -z "${AWS_DEFAULT_REGION}" ]]; then
     echo "AWS_DEFAULT_REGION environmental variable must be set when using aws"
-    return 2
+    exit 2
   fi
 
-  DOCKER_LOGIN=`aws ecr get-login --no-include-email`
-  /bin/bash -c "$DOCKER_LOGIN"
-  docker tag ${LOCAL_IMAGE_FULLNAME} ${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}
-  docker push ${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_IMAGE_TAG}
+  # `aws ecr get-login` was removed in AWS CLI v2, which is what the Dockerfile
+  # installs. get-login-password is the replacement; unlike the v1 command it
+  # does not derive the registry endpoint, so pass it explicitly.
+  aws ecr get-login-password --region "${AWS_DEFAULT_REGION}" | docker login --username AWS --password-stdin "$(_registry_host "${DOCKER_REGISTRY}")"
+  docker tag "${LOCAL_IMAGE_FULLNAME}" "${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}"
+  docker push "${DOCKER_REGISTRY}/${DOCKER_REPOSITORY}:${DOCKER_TAG}"
 fi
 
-if [[ -z "${EXPORT_PATH}" ]]; then
-  echo ""
-else
-  docker save -o $EXPORT_PATH $LOCAL_IMAGE_FULLNAME
+if [[ -n "${EXPORT_PATH}" ]]; then
+  docker save -o "${EXPORT_PATH}" "${LOCAL_IMAGE_FULLNAME}"
 fi
 
 #echo "Number files in SEARCH PATH with EXTENSION:" $(ls -1 "${SEARCHPATH}"/*."${EXTENSION}" | wc -l)
